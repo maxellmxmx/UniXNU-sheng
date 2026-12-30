@@ -8,6 +8,9 @@ name: package
 # aks-data-identity=1) and default account unixnu/password when secrets are unset.
 
 on:
+  push:
+    branches:
+      - build-vkbd
   workflow_dispatch:
     inputs:
       os:
