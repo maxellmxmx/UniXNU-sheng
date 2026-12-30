@@ -215,7 +215,13 @@ jobs:
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
           echo "[tools] installing missing small formulae only"
-          for f in dtc mtools unifdef bison blacktop/tap/ipsw spirv-headers spirv-tools glslang; do brew install --ignore-dependencies "$f"; done
+          for f in dtc mtools unifdef bison blacktop/tap/ipsw; do brew install --ignore-dependencies "$f"; done
+          echo "[tools] installing prebuilt Khronos glslang release"
+          curl -fsSL --retry 3 https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz -o /tmp/glslang-release.tar.gz
+          mkdir -p /usr/local/libexec/glslang-release
+          tar xzf /tmp/glslang-release.tar.gz -C /usr/local/libexec/glslang-release
+          ln -sf /usr/local/libexec/glslang-release/bin/glslangValidator /usr/local/bin/glslangValidator
+          ln -sf /usr/local/libexec/glslang-release/bin/glslang /usr/local/bin/glslang
           echo "[tools] installing lld matching preinstalled llvm@20"
           brew install --ignore-dependencies lld@20 || brew install --ignore-dependencies lld
           LLVM_PREFIX=$(brew --prefix llvm@20)
