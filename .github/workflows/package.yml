@@ -8,9 +8,6 @@ name: package
 # aks-data-identity=1) and default account unixnu/password when secrets are unset.
 
 on:
-  push:
-    branches:
-      - build-vkbd
   workflow_dispatch:
     inputs:
       os:
@@ -223,6 +220,8 @@ jobs:
           tar xzf /tmp/glslang-release.tar.gz -C "$GLSLANG_DIR"
           ln -sf "$GLSLANG_DIR/bin/glslangValidator" "$HOME/.local/bin/glslangValidator"
           ln -sf "$GLSLANG_DIR/bin/glslang" "$HOME/.local/bin/glslang"
+          for name in llvm-nm llvm-objcopy llvm-lib llvm-rc; do ln -sf "$LLVM_PREFIX/bin/$name" "$HOME/.local/bin/$name"; done
+          for name in lld lld-link ld.lld ld64.lld; do ln -sf "$LLD_PREFIX/bin/$name" "$HOME/.local/bin/$name"; done
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "[tools] installing lld matching preinstalled llvm@20"
           brew install --ignore-dependencies lld@20 || brew install --ignore-dependencies lld
