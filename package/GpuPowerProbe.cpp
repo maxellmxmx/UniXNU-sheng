@@ -2065,13 +2065,15 @@ void publishMetal() {
     IOService *attachParent = native_adreno_published_service ? native_adreno_published_service() : nullptr;
     if (!attachParent) attachParent = IOService::getPlatform();
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-    // System Information lists the GPU that is the first child of a service named "sgx", by these two properties. The node carries no
-    // device_type "sgx": with it the report names Apple as the vendor and the chip as the GPU.
+    // System Information lists the GPU that is the first child of a service named "sgx", by these two properties. The node also
+    // needs device_type "sgx": SPDisplaysReporter skips its display scan without it, and with it the report takes the GPU name
+    // from the platform CPU description instead of the model property below.
     accelerator->setProperty("model", "Adreno 740");
     accelerator->setProperty("gpu-core-count", 6, 32);   // shader processors
     IOService *gpuNode = new IOService;
     if (gpuNode && gpuNode->init()) {
         gpuNode->setName("sgx");
+        gpuNode->setProperty("device_type", "sgx");
         if (gpuNode->attach(attachParent)) attachParent = gpuNode;
     }
     const bool gpuNodeUp = attachParent == gpuNode;
@@ -2788,6 +2790,9 @@ uint32_t gDcvsArmed = 0;
 bool gDcvsDisplayWake = true;
 IOLock *gGpuHfiLock = nullptr;
 volatile uint32_t gGpuHfiReady = 0;
+extern "C" bool sheng_gpu_hfi_ready(void) {
+    return __atomic_load_n(&gGpuHfiReady, __ATOMIC_ACQUIRE) != 0;
+}
 extern "C" void sheng_gpu_note_display_wait(void) {
     const uint64_t now = mach_absolute_time();
     __atomic_store_n(&gDcvsLastDisplayWait, now, __ATOMIC_RELAXED);

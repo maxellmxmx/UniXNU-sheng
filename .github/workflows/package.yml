@@ -383,3 +383,17 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/payload/payload.img
             ${{ steps.refs.outputs.work_dir }}/kernel/kernel.macho
             ${{ steps.refs.outputs.work_dir }}/package.manifest.json
+
+      - name: ShengTabletUI userspace companion
+        working-directory: device
+        run: |
+          python3 scripts/build-tablet-ui.py build/sheng-tablet-ui
+          tar -C build -czf build/sheng-tablet-ui.tar.gz sheng-tablet-ui
+
+      - name: ShengTabletUI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheng-tablet-ui-${{ inputs.os }}-${{ inputs.page_size }}
+          retention-days: 3
+          if-no-files-found: error
+          path: device/build/sheng-tablet-ui.tar.gz

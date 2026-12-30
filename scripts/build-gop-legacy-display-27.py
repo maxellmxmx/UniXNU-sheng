@@ -265,6 +265,25 @@ if paired:
     gop = ROOT / 'drivers/GopFramebuffer'
     display = ROOT / 'kits/sheng/display'
     stage_frontend(gop, display, frontend)
+    if MACOS:
+        # Route B1 Phase R0 carried from PR #360: advertize GPU-only rotation/full-frame
+        # capabilities and pin scale limits to 1 on the staged paired frontend.
+        r0_path = frontend / 'NativeLegacyDisplay.cpp'
+        r0_text = r0_path.read_text()
+        r0_edits = [
+            (
+                '*source=OSDictionary::withCapacity(5),*scaling=OSDictionary::withCapacity(2);',
+                '*source=OSDictionary::withCapacity(5),*scaling=OSDictionary::withCapacity(4);',
+            ),
+            (
+                'if(!putNumber(scaling,"RGBLayer_MinScaleFraction",4) || !putNumber(scaling,"RGBLayer_MaxScale",4))break;',
+                'if(!putNumber(scaling,"RGBLayer_MinScaleFraction",1) || !putNumber(scaling,"RGBLayer_MaxScale",1) || !putNumber(scaling,"YUVLayer_MinScaleFraction",1) || !putNumber(scaling,"YUVLayer_MaxScale",1))break;',
+            ),
+        ]
+        for old_s, new_s in r0_edits:
+            require(r0_text.count(old_s) == 1, f'R0 replacement anchor unique: {old_s[:60]}')
+            r0_text = r0_text.replace(old_s, new_s)
+        r0_path.write_text(r0_text)
     destination = OUT / 'NativeLegacyDisplay.o'
     compile_cpp(frontend / 'NativeLegacyDisplay.cpp', destination,
                 ('-I', str(OUT), '-I', str(gop)), record=True)
@@ -532,13 +551,31 @@ while i < len(hid_command):
         keyboard_command.append(value)
     i += 1
 run(keyboard_command, cwd=r['directory'])
+VKBD_DIR = OUT / 'vkbd'
+VKBD_OBJ = VKBD_DIR / 'ShengVkbdDevice.o'
+if MACOS:
+    # Route B1 kernel virtual keyboard (ShengVkbdDevice), compiled with the pinned IOHIDFamily command.
+    VKBD_DIR.mkdir(exist_ok=True)
+    vkbd_command, i = [], 0
+    vkbd_source = str(ROOT / 'kits/sheng/ShengVkbdDevice.cpp')
+    while i < len(hid_command):
+        value = hid_command[i]
+        if value == hid_source:
+            vkbd_command.append(vkbd_source)
+        elif value in ('-o', '-MF'):
+            vkbd_command += [value, str(VKBD_OBJ if value == '-o' else VKBD_DIR / 'ShengVkbdDevice.d')]
+            i += 1
+        elif value != '-DNATIVE_HID_SOURCE_API=1':
+            vkbd_command.append(value)
+        i += 1
+    run(vkbd_command, cwd=r['directory'])
 hid_bindings = {n: int(v, 16) + slide for n, v in hid_abi['bindings'].items()}
 by_diversity = {}
 for i, (_, d) in enumerate(hid_slots):
     by_diversity.setdefault(d, []).append(i)
 hid_vtables = []
 slot_of = {}
-for hid_object in (SRC / 'NativeHidInput.o', KEYBOARD_DIR / 'KeyboardCover.o'):
+for hid_object in ((SRC / 'NativeHidInput.o', KEYBOARD_DIR / 'KeyboardCover.o', VKBD_OBJ) if MACOS else (SRC / 'NativeHidInput.o', KEYBOARD_DIR / 'KeyboardCover.o')):
     hid_raw = hid_object.read_bytes()
     hid_found = object_symbols(hid_raw)
     vtables = [n for n, _, k in hid_found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]
@@ -590,6 +627,11 @@ hid_probe = ROOT / 'kits/sheng/HidInputProbe.cpp'
 compile_cpp(hid_probe, OUT / 'HidInputProbe.o')
 input_objects = [hid_late, keyboard_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o'] + \
     [SRC / (stem + '.o') for stem in ('TouchProbe', 'ButtonProbe', 'GeniSpi', 'NvtProtocol', 'NvtTouchCore', 'NvtFirmware')]
+if MACOS:
+    vkbd_late = VKBD_DIR / 'ShengVkbdDevice.late.o'
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_ShengVkbdDevice.cpp',
+         VKBD_OBJ, vkbd_late])
+    input_objects.append(vkbd_late)
 print(f'HID: {len(hid_bindings)} original IOHIDDevice bindings, vtables {hid_vtables} match the original diversities')
 # macOS native ALS IOHIDEventService (ShengAlsHidService.cpp): compiled with the same pinned public IOHIDFamily
 # headers as NativeHidInput/KeyboardCover and PAC-verified against scripts/hid-event-service-<BUILD>.json.
@@ -697,6 +739,56 @@ if HAS_ALS_HID:
          ALS_HID_DIR / 'ShengAlsHidService.o', als_hid_late])
     input_objects += [als_hid_late, ALS_HID_DIR / 'als-hid-bindings.o', ALS_HID_DIR / 'als-hid-addresses.o']
     print(f'HID ALS: {len(als_hid_bindings)} original IOHIDEventService bindings, vtables {als_hid_vtables} match the original diversities')
+ACM_ABI_PATH = Path(__file__).resolve().with_name(f'fingerprint-acm-{BUILD}.json')
+HAS_ACM_SYMBOLS = MACOS
+if HAS_ACM_SYMBOLS:
+    acm_abi = None
+    if ACM_ABI_PATH.is_file():
+        candidate = json.loads(ACM_ABI_PATH.read_text())
+        if candidate.get('kernelcache_sha256') == abi['kernelcache_sha256']:
+            acm_abi = candidate
+    if acm_abi is None:
+        kernelcache = os.environ.get('UNIXNU_KERNELCACHE_DECOMPRESSED') or os.environ.get('UNIXNU_KERNELCACHE')
+        require(bool(kernelcache) and Path(kernelcache).is_file(),
+                'fingerprint ACM fixture missing or mismatched and no kernelcache is available')
+        acm_gen = ROOT / 'scripts/gen-fingerprint-acm-abi.py'
+        require(acm_gen.is_file(), f'fingerprint ACM generator missing: {acm_gen}')
+        generated = OUT / 'generated'
+        generated.mkdir(parents=True, exist_ok=True)
+        ACM_ABI_PATH = generated / ACM_ABI_PATH.name
+        run([sys.executable, str(acm_gen), '--kernelcache', str(kernelcache), '--output', str(ACM_ABI_PATH)])
+        acm_abi = json.loads(ACM_ABI_PATH.read_text())
+        require(acm_abi.get('kernelcache_sha256') == abi['kernelcache_sha256'],
+                'generated fingerprint ACM fixture of the same collection')
+    require(int(acm_abi['collection_slide'], 16) == slide, 'fingerprint ACM fixture same collection slide')
+    require(acm_abi.get('kext') == 'com.apple.driver.AppleCredentialManager', 'fingerprint ACM fixture kext')
+    ACM_WRAPPERS = (
+        ('sheng_acm_context_create_with_external_form', '_ACMKernContextCreateWithExternalForm'),
+        ('sheng_acm_context_delete', '_ACMKernContextDelete'),
+        ('sheng_acm_credential_create', '_ACMKernCredentialCreate'),
+        ('sheng_acm_credential_delete', '_ACMKernCredentialDelete'),
+        ('sheng_acm_credential_set_property', '_LibCall_ACMCredentialSetProperty'),
+        ('sheng_acm_add_credential_with_scope', '_LibCall_ACMContexAddCredentialWithScope'),
+        ('sheng_acm_process_raw_command', '_ProcessRawCommand'),
+        ('sheng_acm_env_set_variable', '_Env_SetVariable'),
+    )
+    acm_fixture = acm_abi.get('bindings', {})
+    ACM_DIR = OUT / 'fingerprint-acm'
+    ACM_DIR.mkdir(exist_ok=True)
+    acm_text, acm_addrs = '.text\n.p2align 2\n', ''
+    for wrapper, symbol in ACM_WRAPPERS:
+        require(symbol in acm_fixture, f'fingerprint ACM symbol missing from fixture: {symbol}')
+        va = int(acm_fixture[symbol], 16) + slide
+        macho_name = '_' + wrapper
+        target = f'{macho_name}.original'
+        acm_addrs += f'.globl {target}\n.set {target}, {va:#x}\n'
+        acm_text += f'.globl {macho_name}\n{macho_name}:\n bti c\n b {target}\n'
+    (ACM_DIR / 'acm-bindings.S').write_text(acm_text)
+    (ACM_DIR / 'acm-addresses.S').write_text(acm_addrs)
+    for stem in ('acm-bindings', 'acm-addresses'):
+        run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', ACM_DIR / (stem + '.S'), '-o', ACM_DIR / (stem + '.o')])
+    input_objects += [ACM_DIR / 'acm-bindings.o', ACM_DIR / 'acm-addresses.o']
+    print(f'Fingerprint ACM: {len(ACM_WRAPPERS)} kernel symbols bound')
 # The iPadOS 17 board drivers, unchanged: CPU frequency, WiFi, audio DSP (and the battery manager on it), speaker and microphone,
 # brightness, battery and panel timing. Their classes derive from xnu's own (IOService, IOUserClient, IOPMPowerSource), so the native
 # kernel flags give them the kernel's ABI. Classes registered late leave __mod_init_func; their probes run the initializers.
@@ -736,6 +828,8 @@ for stem, extra in [('CpuFreqProbe', ()), ('ThermalProbe', ()), ('BoardClock', (
                     # GPU power, GMU and the Metal accelerator publication (gpu-power, gpu-metal), as on iPadOS 17.
                     ('GpuPowerProbe', tuple(x for d in ('drivers/Adreno740', 'kits/ArmSmmu4K', 'kits/AdrenoFirmware', 'kits/AdrenoPM4',
                                                         'kits/Sm8550Platform') for x in ('-I', str(ROOT / d))))]:
+    if stem == 'FingerprintProbe' and HAS_ACM_SYMBOLS:
+        extra = (*extra, '-DSHENG_ACM_SYMBOL_BINDINGS=1')
     compile_cpp(KITS / (stem + '.cpp'), board_dir / (stem + '.o'), extra)
     board_objects.append(board_dir / (stem + '.o'))
 for stem, extra in [('WifiNet', ('-I', str(WIFI / 'include'))), ('AppleARMBacklight', ()), ('ShengBattery', ('-Oz',)), ('ShengAudioService', ()), ('ThermalLevel', ())]:
@@ -743,6 +837,23 @@ for stem, extra in [('WifiNet', ('-I', str(WIFI / 'include'))), ('AppleARMBackli
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', f'--globalize-symbol=__GLOBAL__sub_I_{stem}.cpp',
          board_dir / (stem + '.o'), board_dir / (stem + '.late.o')])
     board_objects.append(board_dir / (stem + '.late.o'))
+if MACOS:
+    cdsp_dir = KITS / 'BaldurCdsp'
+    ane_dir = KITS / 'BaldurANE'
+    cdsp_inc = ('-I', str(cdsp_dir), '-I', str(KITS))
+    for stem in ('BaldurCdspProto', 'BaldurCdspMmu'):
+        compile_c(cdsp_dir / (stem + '.c'), board_dir / (stem + '.o'), extra=('-Oz',) + cdsp_inc)
+        board_objects.append(board_dir / (stem + '.o'))
+    compile_cpp(cdsp_dir / 'BaldurCdspPas.cpp', board_dir / 'BaldurCdspPas.o', extra=('-Oz',) + cdsp_inc)
+    board_objects.append(board_dir / 'BaldurCdspPas.o')
+    for src_dir, stem, extra in [
+        (cdsp_dir, 'BaldurCdspService', cdsp_inc),
+        (ane_dir, 'BaldurVirtAne', ('-Oz', '-I', str(ane_dir))),
+    ]:
+        compile_cpp(src_dir / (stem + '.cpp'), board_dir / (stem + '.o'), extra)
+        run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', f'--globalize-symbol=__GLOBAL__sub_I_{stem}.cpp',
+             board_dir / (stem + '.o'), board_dir / (stem + '.late.o')])
+        board_objects.append(board_dir / (stem + '.late.o'))
 if USE_NATIVE_IOA2_AUDIO:
     IOA2_OUT = board_dir / 'native-ioa2-audio'
     IOA2_OUT.mkdir(parents=True, exist_ok=True)
@@ -1213,7 +1324,7 @@ archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'original-addresses.o', OUT / 'LegacyDisplayProbe.o', OUT / 'LegacyDisplaySupport27.o', gop_late,
      OUT / 'KeyStoreProbe.o', keyevents_late, *input_objects])
-sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
+sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'kits/sheng/ShengVkbdDevice.cpp', ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
            ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp', ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
            ROOT / 'drivers/GopFramebuffer/NativeDpuBackend.h',
            ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h', ROOT / 'drivers/GopFramebuffer/NativeLatchSchedule.h',
@@ -1277,9 +1388,17 @@ if MACOS:
     sources += [ROOT / 'drivers/SoftwareAES/NativeAES.cpp', ROOT / 'drivers/SoftwareAES/OriginalAESABI.h',
                 KITS / 'SoftwareAesProbe.cpp', KITS / 'FairPlayIdentity.cpp', KITS / 'FairPlayIdentity.h',
                 KITS / 'ShengExternalDisplay.cpp',
+                KITS / 'BaldurCdsp/ShengCdspPlatform.h', KITS / 'BaldurCdsp/BaldurCdsp.h', KITS / 'BaldurCdsp/BaldurCdspAbi.h',
+                KITS / 'BaldurCdsp/BaldurCdspMmu.h', KITS / 'BaldurCdsp/BaldurCdspMmu.c',
+                KITS / 'BaldurCdsp/BaldurCdspProto.h', KITS / 'BaldurCdsp/BaldurCdspProto.c',
+                KITS / 'BaldurCdsp/QcomFastrpcListener.h', KITS / 'BaldurCdsp/BaldurCdspPas.cpp',
+                KITS / 'BaldurCdsp/BaldurCdspService.cpp',
+                KITS / 'BaldurANE/BaldurVirtAne.h', KITS / 'BaldurANE/BaldurVirtAne.cpp',
                 Path(__file__).resolve().with_name(f'software-aes-{BUILD}.json')]
     if HAS_ALS_HID:
         sources += [KITS / 'ShengAlsHidCore.h', KITS / 'ShengAlsHidService.cpp', ALS_HID_ABI_PATH]
+    if HAS_ACM_SYMBOLS:
+        sources += [ROOT / 'scripts/gen-fingerprint-acm-abi.py', ACM_ABI_PATH]
 if keyboard_firmware is not None:
     sources += [keyboard_firmware]
 sources += [DEVICE / 'scripts' / name for name in ('prepare-sheng-stock-audio.py', 'sheng_stock_audio.py', 'sheng_cs35_firmware.py')]
