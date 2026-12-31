@@ -532,13 +532,31 @@ while i < len(hid_command):
         keyboard_command.append(value)
     i += 1
 run(keyboard_command, cwd=r['directory'])
+VKBD_DIR = OUT / 'vkbd'
+VKBD_OBJ = VKBD_DIR / 'ShengVkbdDevice.o'
+if MACOS:
+    # Route B1 kernel virtual keyboard (ShengVkbdDevice), compiled with the pinned IOHIDFamily command.
+    VKBD_DIR.mkdir(exist_ok=True)
+    vkbd_command, i = [], 0
+    vkbd_source = str(ROOT / 'kits/sheng/ShengVkbdDevice.cpp')
+    while i < len(hid_command):
+        value = hid_command[i]
+        if value == hid_source:
+            vkbd_command.append(vkbd_source)
+        elif value in ('-o', '-MF'):
+            vkbd_command += [value, str(VKBD_OBJ if value == '-o' else VKBD_DIR / 'ShengVkbdDevice.d')]
+            i += 1
+        elif value != '-DNATIVE_HID_SOURCE_API=1':
+            vkbd_command.append(value)
+        i += 1
+    run(vkbd_command, cwd=r['directory'])
 hid_bindings = {n: int(v, 16) + slide for n, v in hid_abi['bindings'].items()}
 by_diversity = {}
 for i, (_, d) in enumerate(hid_slots):
     by_diversity.setdefault(d, []).append(i)
 hid_vtables = []
 slot_of = {}
-for hid_object in (SRC / 'NativeHidInput.o', KEYBOARD_DIR / 'KeyboardCover.o'):
+for hid_object in ((SRC / 'NativeHidInput.o', KEYBOARD_DIR / 'KeyboardCover.o', VKBD_OBJ) if MACOS else (SRC / 'NativeHidInput.o', KEYBOARD_DIR / 'KeyboardCover.o')):
     hid_raw = hid_object.read_bytes()
     hid_found = object_symbols(hid_raw)
     vtables = [n for n, _, k in hid_found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]
@@ -590,6 +608,11 @@ hid_probe = ROOT / 'kits/sheng/HidInputProbe.cpp'
 compile_cpp(hid_probe, OUT / 'HidInputProbe.o')
 input_objects = [hid_late, keyboard_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o'] + \
     [SRC / (stem + '.o') for stem in ('TouchProbe', 'ButtonProbe', 'GeniSpi', 'NvtProtocol', 'NvtTouchCore', 'NvtFirmware')]
+if MACOS:
+    vkbd_late = VKBD_DIR / 'ShengVkbdDevice.late.o'
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_ShengVkbdDevice.cpp',
+         VKBD_OBJ, vkbd_late])
+    input_objects.append(vkbd_late)
 print(f'HID: {len(hid_bindings)} original IOHIDDevice bindings, vtables {hid_vtables} match the original diversities')
 # macOS native ALS IOHIDEventService (ShengAlsHidService.cpp): compiled with the same pinned public IOHIDFamily
 # headers as NativeHidInput/KeyboardCover and PAC-verified against scripts/hid-event-service-<BUILD>.json.
@@ -1213,7 +1236,7 @@ archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'original-addresses.o', OUT / 'LegacyDisplayProbe.o', OUT / 'LegacyDisplaySupport27.o', gop_late,
      OUT / 'KeyStoreProbe.o', keyevents_late, *input_objects])
-sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
+sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'kits/sheng/ShengVkbdDevice.cpp', ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
            ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp', ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
            ROOT / 'drivers/GopFramebuffer/NativeDpuBackend.h',
            ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h', ROOT / 'drivers/GopFramebuffer/NativeLatchSchedule.h',
