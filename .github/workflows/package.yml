@@ -384,7 +384,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: installation-seed-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
-          retention-days: 1
+          retention-days: 5
           path: |
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
@@ -393,7 +393,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: images-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}${{ inputs.ram == 'all' && '' || format('-{0}', inputs.ram) }}
-          retention-days: 1
+          retention-days: 5
           if-no-files-found: error
           path: |
             ${{ steps.refs.outputs.work_dir }}/boot/boot*.img
